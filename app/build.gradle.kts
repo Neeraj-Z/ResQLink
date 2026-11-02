@@ -90,6 +90,10 @@ android {
         // Play's 16 KB page size requirement -- see README section 6.
         jniLibs.useLegacyPackaging = false
     }
+
+    androidResources {
+        noCompress += listOf("pmtiles", "pbf")
+    }
 }
 
 dependencies {
@@ -138,6 +142,7 @@ dependencies {
     implementation("com.google.maps.android:maps-compose:4.4.1")
     implementation("com.google.android.gms:play-services-maps:19.0.0")
     implementation("com.google.android.gms:play-services-location:21.3.0")
+    implementation("org.maplibre.gl:android-sdk:11.11.0")
 
     // Nearby Connections (offline SOS mesh relay -- future-ready module)
     implementation("com.google.android.gms:play-services-nearby:19.3.0")

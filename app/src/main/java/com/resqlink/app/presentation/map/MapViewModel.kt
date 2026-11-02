@@ -58,11 +58,37 @@ class MapViewModel @Inject constructor(
             val result = locationRepository.getCurrentLocation(timeoutMillis = 10_000L)
             if (result is LocationResult.Success) {
                 _uiState.update {
-                    it.copy(userLatitude = result.location.latitude, userLongitude = result.location.longitude)
+                    it.copy(
+                        userLatitude = result.location.latitude,
+                        userLongitude = result.location.longitude,
+                        hasGpsFix = true
+                    )
                 }
                 refresh()
             }
         }
+    }
+
+    fun onLocationUpdated(latitude: Double, longitude: Double) {
+        val wasFix = _uiState.value.hasGpsFix
+        _uiState.update {
+            it.copy(
+                userLatitude = latitude,
+                userLongitude = longitude,
+                hasGpsFix = true
+            )
+        }
+        if (!wasFix) {
+            refresh()
+        }
+    }
+
+    fun setAutoFollowing(enabled: Boolean) {
+        _uiState.update { it.copy(isAutoFollowing = enabled) }
+    }
+
+    fun setGpsEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(isGpsEnabled = enabled) }
     }
 
     fun refresh() {

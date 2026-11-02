@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import org.maplibre.android.MapLibre
 import javax.inject.Inject
 
 /**
@@ -31,6 +32,9 @@ class ResQLinkApp : Application(), Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
+
+        // Initialize MapLibre Native SDK once per application lifecycle
+        MapLibre.getInstance(this)
 
         // Debug-only, and dispatched off the main thread so it never delays
         // cold-start: fills Room with realistic sample data (first-aid guides,

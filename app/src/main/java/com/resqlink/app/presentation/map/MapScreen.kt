@@ -1,18 +1,20 @@
 package com.resqlink.app.presentation.map
 
-import android.annotation.SuppressLint
-import android.webkit.WebChromeClient
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.location.LocationManager
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +22,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.GpsNotFixed
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
@@ -29,244 +33,338 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.navigation.compose.hiltViewModel
-import com.resqlink.app.domain.model.HazardSeverity
-import com.resqlink.app.domain.model.HazardType
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.google.accompanist.permissions.ExperimentalPermissionsApi
+import com.google.accompanist.permissions.rememberMultiplePermissionsState
 import com.resqlink.app.domain.model.HazardZone
 import com.resqlink.app.domain.model.SosAlert
+import com.resqlink.app.domain.model.SosStatus
 import com.resqlink.app.presentation.theme.Amber
+import com.resqlink.app.presentation.theme.Ember
 import com.resqlink.app.presentation.theme.DataReadoutStyle
 import com.resqlink.app.presentation.theme.EyebrowStyle
 import com.resqlink.app.presentation.theme.Moss
 import com.resqlink.app.presentation.theme.Spacing
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.maplibre.android.annotations.MarkerOptions
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.location.LocationComponentActivationOptions
+import org.maplibre.android.location.LocationComponentOptions
+import org.maplibre.android.location.engine.LocationEngineCallback
+import org.maplibre.android.location.engine.LocationEngineRequest
+import org.maplibre.android.location.engine.LocationEngineResult
+import org.maplibre.android.location.modes.CameraMode
+import org.maplibre.android.location.modes.RenderMode
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.Style
+import java.io.File
+
+// Delhi NCR Geographic Center & Default Initial View Coordinates
+private const val DELHI_NCR_LATITUDE = 28.6139
+private const val DELHI_NCR_LONGITUDE = 77.2090
+private const val DELHI_NCR_INITIAL_ZOOM = 10.5
 
 /**
- * Real Street Map Screen for ResQLink:
- * Inlines the local bundled Leaflet engine with OpenStreetMap tiles.
- * Displays real streets, roads, and building landmarks with your live GPS position,
- * emergency shelters, and mesh SOS distress beacons.
+ * 100% Offline Map Screen for ResQLink:
+ * Powered by MapLibre Native SDK with locally bundled OpenStreetMap PMTiles for Delhi NCR.
+ * Features:
+ * - Completely offline vector rendering with local styles, glyphs, and sprites.
+ * - Live GPS location tracking with a prominent blue pulsing dot.
+ * - Automatic camera tracking following the user's movement while preserving their chosen zoom level.
+ * - Initial Delhi NCR framing until the first valid satellite/network GPS fix is locked.
+ * - Proper runtime permissions handling and GPS availability checks.
+ * - Clean Android and MapLibre lifecycle management.
  */
-@SuppressLint("SetJavaScriptEnabled")
+@OptIn(ExperimentalPermissionsApi::class)
 @Composable
 fun MapScreen(viewModel: MapViewModel = hiltViewModel()) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val state by viewModel.uiState.collectAsState()
-    var webViewInstance by remember { mutableStateOf<WebView?>(null) }
 
-    val userLat = state.userLatitude ?: 28.6139
-    val userLng = state.userLongitude ?: 77.2090
-    val hasFix = state.userLatitude != null
+    var maplibreMapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
+    var isMapStyleLoaded by remember { mutableStateOf(false) }
+    var hasAcquiredFirstGpsFix by remember { mutableStateOf(false) }
 
-    // Load bundled Leaflet assets from local APK storage
-    val leafletCss = remember {
-        runCatching {
-            context.assets.open("leaflet/leaflet.css").bufferedReader().use { it.readText() }
-        }.getOrDefault("")
-    }
-    val leafletJs = remember {
-        runCatching {
-            context.assets.open("leaflet/leaflet.js").bufferedReader().use { it.readText() }
-        }.getOrDefault("")
-    }
-
-    // JSON serializations for shelters, hazards, and SOS alerts
-    val sheltersJson = remember(userLat, userLng) {
-        val array = JSONArray()
-        val list = listOf(
-            Triple("Safe Shelter Alpha", "Community Shelter | Cap: 350", "Food, Water, First-Aid") to Pair(userLat + 0.0055, userLng + 0.0042),
-            Triple("District Trauma Hospital", "Emergency Medical Outpost", "Surgeons, Blood Bank, Oxygen") to Pair(userLat - 0.0075, userLng + 0.0068),
-            Triple("Relief Airdrop Depot", "Helipad LZ-1 & Logistics", "MRE Rations, Satellite Comms") to Pair(userLat + 0.0090, userLng - 0.0080)
+    // Runtime location permissions check
+    val locationPermissionsState = rememberMultiplePermissionsState(
+        permissions = listOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
         )
-        list.forEach { (info, coords) ->
-            val obj = JSONObject().apply {
-                put("name", info.first)
-                put("type", info.second)
-                put("supplies", info.third)
-                put("lat", coords.first)
-                put("lng", coords.second)
-            }
-            array.put(obj)
+    )
+
+    // Request permissions on screen launch if not yet granted
+    LaunchedEffect(Unit) {
+        if (!locationPermissionsState.allPermissionsGranted) {
+            locationPermissionsState.launchMultiplePermissionRequest()
         }
-        array.toString()
     }
 
-    val hazardsJson = remember(state.hazards, userLat, userLng) {
-        val array = JSONArray()
-        val hazardsToDisplay = if (state.hazards.isNotEmpty()) {
-            state.hazards
-        } else {
-            listOf(
-                HazardZone(
-                    id = "hz-1",
-                    type = HazardType.INDUSTRIAL,
-                    severity = HazardSeverity.EXTREME,
-                    title = "Chemical Plant Fire",
-                    description = "Dense smoke spreading south. Keep 800m distance.",
-                    latitude = userLat + 0.0040,
-                    longitude = userLng - 0.0065,
-                    radiusMeters = 750.0,
-                    issuedAtEpochMillis = System.currentTimeMillis() - 3600000,
-                    source = "NDRF Disaster Cell"
-                ),
-                HazardZone(
-                    id = "hz-2",
-                    type = HazardType.FLOOD,
-                    severity = HazardSeverity.MODERATE,
-                    title = "Road Waterlogging",
-                    description = "1.5m flood water on road underpass.",
-                    latitude = userLat - 0.0050,
-                    longitude = userLng - 0.0035,
-                    radiusMeters = 400.0,
-                    issuedAtEpochMillis = System.currentTimeMillis() - 7200000,
-                    source = "Civil Defense"
-                )
+    // Check GPS provider availability
+    val isGpsHardwareEnabled = remember(locationPermissionsState.allPermissionsGranted) {
+        checkGpsEnabled(context)
+    }
+
+    LaunchedEffect(isGpsHardwareEnabled) {
+        viewModel.setGpsEnabled(isGpsHardwareEnabled)
+    }
+
+    // Manage MapView with Android lifecycle
+    val mapView = rememberMapViewWithLifecycle()
+
+    val currentDisplayLat = state.userLatitude ?: DELHI_NCR_LATITUDE
+    val currentDisplayLng = state.userLongitude ?: DELHI_NCR_LONGITUDE
+    val hasGpsFix = state.hasGpsFix && state.userLatitude != null
+
+    // Prepare offline style and initialize MapLibre
+    LaunchedEffect(mapView) {
+        coroutineScope.launch(Dispatchers.IO) {
+            val styleJson = ensureOfflineAssetsAndGetStyleJson(context)
+            withContext(Dispatchers.Main) {
+                mapView.getMapAsync { map ->
+                    maplibreMapInstance = map
+                    // Set initial Delhi NCR frame before any style or GPS lock
+                    map.setMinZoomPreference(0.0)
+                    map.setMaxZoomPreference(22.0)
+                    map.cameraPosition = CameraPosition.Builder()
+                        .target(LatLng(DELHI_NCR_LATITUDE, DELHI_NCR_LONGITUDE))
+                        .zoom(DELHI_NCR_INITIAL_ZOOM)
+                        .build()
+
+                    map.uiSettings.apply {
+                        isAttributionEnabled = false
+                        isLogoEnabled = false
+                        isCompassEnabled = true
+                        isRotateGesturesEnabled = true
+                        isTiltGesturesEnabled = false
+                    }
+
+                    // Listen for user manual pan gestures to handle auto-following state
+                    map.addOnMoveListener(object : MapLibreMap.OnMoveListener {
+                        override fun onMoveBegin(detector: org.maplibre.android.gestures.MoveGestureDetector) {
+                            // User interacted with the map manually
+                            viewModel.setAutoFollowing(false)
+                        }
+                        override fun onMove(detector: org.maplibre.android.gestures.MoveGestureDetector) = Unit
+                        override fun onMoveEnd(detector: org.maplibre.android.gestures.MoveGestureDetector) = Unit
+                    })
+
+                    // Apply the completely offline MapLibre style
+                    map.setStyle(Style.Builder().fromJson(styleJson)) { style ->
+                        isMapStyleLoaded = true
+                    }
+                }
+            }
+        }
+    }
+
+    // Setup LocationComponent and continuous tracking once style is loaded & permission granted
+    LaunchedEffect(isMapStyleLoaded, locationPermissionsState.allPermissionsGranted) {
+        val map = maplibreMapInstance ?: return@LaunchedEffect
+        val style = map.style ?: return@LaunchedEffect
+
+        if (locationPermissionsState.allPermissionsGranted) {
+            try {
+                val locationComponent = map.locationComponent
+
+                // High-visibility blue location marker with pulsing accuracy circle
+                val locationComponentOptions = LocationComponentOptions.builder(context)
+                    .pulseEnabled(true)
+                    .pulseColor(android.graphics.Color.parseColor("#3B82F6"))
+                    .accuracyColor(android.graphics.Color.parseColor("#263B82F6"))
+                    .foregroundTintColor(android.graphics.Color.parseColor("#2563EB"))
+                    .backgroundTintColor(android.graphics.Color.WHITE)
+                    .trackingGesturesManagement(true)
+                    .build()
+
+                val locationEngineRequest = LocationEngineRequest.Builder(1000L)
+                    .setFastestInterval(500L)
+                    .setPriority(LocationEngineRequest.PRIORITY_HIGH_ACCURACY)
+                    .build()
+
+                val activationOptions = LocationComponentActivationOptions.builder(context, style)
+                    .locationEngineRequest(locationEngineRequest)
+                    .useDefaultLocationEngine(true)
+                    .locationComponentOptions(locationComponentOptions)
+                    .build()
+
+                locationComponent.activateLocationComponent(activationOptions)
+                locationComponent.isLocationComponentEnabled = true
+                locationComponent.renderMode = RenderMode.NORMAL
+                locationComponent.cameraMode = CameraMode.TRACKING
+
+                // Register continuous location engine listener
+                val engine = locationComponent.locationEngine
+                val callback = object : LocationEngineCallback<LocationEngineResult> {
+                    override fun onSuccess(result: LocationEngineResult?) {
+                        val loc = result?.lastLocation ?: return
+                        val latLng = LatLng(loc.latitude, loc.longitude)
+                        viewModel.onLocationUpdated(loc.latitude, loc.longitude)
+
+                        if (!hasAcquiredFirstGpsFix) {
+                            hasAcquiredFirstGpsFix = true
+                            // First valid GPS location acquired: animate smoothly to user location
+                            map.animateCamera(CameraUpdateFactory.newLatLngZoom(latLng, 15.0), 1200)
+                        } else if (state.isAutoFollowing) {
+                            // Continuously follow user while strictly preserving their selected zoom level
+                            map.animateCamera(CameraUpdateFactory.newLatLng(latLng), 600)
+                        }
+                    }
+
+                    override fun onFailure(exception: Exception) {
+                        // Keep Delhi NCR overview if GPS fix fails or times out
+                    }
+                }
+
+                engine?.requestLocationUpdates(locationEngineRequest, callback, context.mainLooper)
+            } catch (e: SecurityException) {
+                // Handled gracefully via permission state
+            } catch (e: Exception) {
+                // Defensive catch to guarantee no crashes
+            }
+        }
+    }
+
+    // Render real active Hazards and SOS Alerts from Room DB (no dummy/fallback markers)
+    LaunchedEffect(isMapStyleLoaded, state.hazards, state.activeSosAlerts) {
+        val map = maplibreMapInstance ?: return@LaunchedEffect
+        if (!isMapStyleLoaded) return@LaunchedEffect
+
+        map.clear()
+
+        // 1. Real Hazard Zones from Room DB (if any)
+        state.hazards.forEach { h ->
+            map.addMarker(
+                MarkerOptions()
+                    .position(LatLng(h.latitude, h.longitude))
+                    .title("⚠️ " + h.title)
+                    .snippet(h.description)
             )
         }
 
-        hazardsToDisplay.forEach { h ->
-            val obj = JSONObject().apply {
-                put("title", h.title)
-                put("desc", h.description)
-                put("lat", h.latitude)
-                put("lng", h.longitude)
-                put("radius", h.radiusMeters)
-                put("color", when (h.severity) {
-                    HazardSeverity.EXTREME, HazardSeverity.HIGH -> "#FF4F3E"
-                    HazardSeverity.MODERATE -> "#FFB834"
-                    HazardSeverity.LOW -> "#3DDC97"
-                })
-            }
-            array.put(obj)
-        }
-        array.toString()
-    }
-
-    val alertsJson = remember(state.activeSosAlerts, userLat, userLng) {
-        val array = JSONArray()
-        val alertsToDisplay = if (state.activeSosAlerts.isNotEmpty()) {
-            state.activeSosAlerts
-        } else {
-            listOf(
-                SosAlert(
-                    id = "sos-demo-1",
-                    userId = "Survivor Node #2",
-                    latitude = userLat + 0.0032,
-                    longitude = userLng + 0.0028,
-                    message = "Trapped on 2nd floor, need medical help",
-                    severity = com.resqlink.app.domain.model.SosSeverity.CRITICAL,
-                    status = com.resqlink.app.domain.model.SosStatus.RELAYED_VIA_MESH,
-                    createdAtEpochMillis = System.currentTimeMillis() - 600000,
-                    isMeshRelayed = true,
-                    hopCount = 1
-                )
+        // 2. Real Active SOS Distress Beacons from Room DB (if any)
+        state.activeSosAlerts.forEach { a ->
+            map.addMarker(
+                MarkerOptions()
+                    .position(LatLng(a.latitude, a.longitude))
+                    .title("🚨 SOS: " + (if (a.message.isBlank()) "Emergency Distress" else a.message))
+                    .snippet("Status: ${a.status} • Hop Count: ${a.hopCount}")
             )
         }
-
-        alertsToDisplay.forEach { a ->
-            val obj = JSONObject().apply {
-                put("lat", a.latitude)
-                put("lng", a.longitude)
-                put("msg", if (a.message.isBlank()) "Emergency assistance needed" else a.message)
-                put("id", a.id)
-            }
-            array.put(obj)
-        }
-        array.toString()
-    }
-
-    // Generate HTML with inlined CSS & JS
-    val htmlContent = remember(userLat, userLng, hasFix, leafletCss, leafletJs, hazardsJson, alertsJson, sheltersJson) {
-        generateRealStreetMapHtml(
-            css = leafletCss,
-            js = leafletJs,
-            lat = userLat,
-            lng = userLng,
-            hasLocationFix = hasFix,
-            hazards = hazardsJson,
-            alerts = alertsJson,
-            shelters = sheltersJson
-        )
-    }
-
-    LaunchedEffect(htmlContent) {
-        webViewInstance?.loadDataWithBaseURL("https://tile.openstreetmap.org", htmlContent, "text/html", "UTF-8", null)
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
+        // Native MapLibre View
         AndroidView(
             modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    settings.apply {
-                        javaScriptEnabled = true
-                        domStorageEnabled = true
-                        allowFileAccess = true
-                        allowContentAccess = true
-                        databaseEnabled = true
-                        cacheMode = WebSettings.LOAD_DEFAULT
-                        userAgentString = "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
-                    }
-                    webChromeClient = WebChromeClient()
-                    webViewClient = WebViewClient()
-                    loadDataWithBaseURL("https://tile.openstreetmap.org", htmlContent, "text/html", "UTF-8", null)
-                    webViewInstance = this
-                }
-            },
-            update = { view ->
-                webViewInstance = view
-            }
+            factory = { mapView }
         )
 
-        // Top Status Badge
-        Box(
+        // Top Status Card & Alerts Header
+        Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(Spacing.md)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xF00F1726))
-                .border(1.dp, Color(0xFF233148), RoundedCornerShape(10.dp))
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .padding(Spacing.md),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // Main Offline Status Badge
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xF00F1726))
+                    .border(1.dp, Color(0xFF233148), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (hasGpsFix) Moss else Amber)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = if (hasGpsFix) "OFFLINE MAP • LIVE GPS LOCKED" else "OFFLINE MAP • DELHI NCR VIEW",
+                            style = EyebrowStyle.copy(letterSpacing = 0.8.sp),
+                            color = if (hasGpsFix) Moss else Amber
+                        )
+                        Text(
+                            text = "%.4f° N, %.4f° E %s".format(
+                                currentDisplayLat,
+                                currentDisplayLng,
+                                if (state.isAutoFollowing) "(Auto-Following)" else "(Free Cam)"
+                            ),
+                            style = DataReadoutStyle.copy(fontSize = 11.sp),
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
+                }
+            }
+
+            // Permission Request Banner (if permission is missing)
+            if (!locationPermissionsState.allPermissionsGranted) {
                 Box(
                     modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(if (hasFix) Moss else Amber)
-                )
-                Spacer(Modifier.width(8.dp))
-                Column {
+                        .fillMaxWidth(0.9f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Ember.copy(alpha = 0.92f))
+                        .clickable { locationPermissionsState.launchMultiplePermissionRequest() }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
                     Text(
-                        text = if (hasFix) "REAL-TIME STREET MAP" else "REAL STREET MAP • ESTIMATING GPS",
-                        style = EyebrowStyle.copy(letterSpacing = 0.8.sp),
-                        color = if (hasFix) Moss else Amber
+                        text = "📍 Location Permission Needed for Live Tracking. Tap to Grant.",
+                        style = EyebrowStyle.copy(color = Color.White, fontSize = 11.sp)
                     )
+                }
+            } else if (!isGpsHardwareEnabled) {
+                // GPS Hardware Disabled Banner
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.9f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Amber.copy(alpha = 0.92f))
+                        .clickable {
+                            runCatching {
+                                context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
                     Text(
-                        text = "%.4f° N, %.4f° E".format(userLat, userLng),
-                        style = DataReadoutStyle.copy(fontSize = 11.sp),
-                        color = Color(0xFF94A3B8)
+                        text = "⚠️ Device GPS is Turned Off. Tap to Open Location Settings.",
+                        style = EyebrowStyle.copy(color = Color(0xFF1E293B), fontSize = 11.sp)
                     )
                 }
             }
         }
 
-        // On-Screen Controls (Zoom +, Zoom -, Center on Me, Refresh)
+        // On-Screen Controls (Zoom +, Zoom -, Center on Me / Auto-Follow, Refresh)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -275,19 +373,25 @@ fun MapScreen(viewModel: MapViewModel = hiltViewModel()) {
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             SmallFloatingActionButton(
-                onClick = { webViewInstance?.evaluateJavascript("zoomIn();", null) },
+                onClick = {
+                    maplibreMapInstance?.animateCamera(CameraUpdateFactory.zoomIn())
+                },
                 containerColor = Color(0xF00F1726),
                 contentColor = Color.White
             ) {
                 Icon(Icons.Default.Add, contentDescription = "Zoom In")
             }
+
             SmallFloatingActionButton(
-                onClick = { webViewInstance?.evaluateJavascript("zoomOut();", null) },
+                onClick = {
+                    maplibreMapInstance?.animateCamera(CameraUpdateFactory.zoomOut())
+                },
                 containerColor = Color(0xF00F1726),
                 contentColor = Color.White
             ) {
                 Icon(Icons.Default.Remove, contentDescription = "Zoom Out")
             }
+
             SmallFloatingActionButton(
                 onClick = {
                     viewModel.refresh()
@@ -298,158 +402,111 @@ fun MapScreen(viewModel: MapViewModel = hiltViewModel()) {
             ) {
                 Icon(Icons.Default.Refresh, contentDescription = "Refresh Data")
             }
+
+            // Follow User / Re-center Location Button
             FloatingActionButton(
                 onClick = {
-                    viewModel.locateUser()
-                    webViewInstance?.evaluateJavascript("centerOnUser();", null)
+                    viewModel.setAutoFollowing(true)
+                    val map = maplibreMapInstance ?: return@FloatingActionButton
+                    val targetLat = state.userLatitude ?: DELHI_NCR_LATITUDE
+                    val targetLng = state.userLongitude ?: DELHI_NCR_LONGITUDE
+                    val targetLatLng = LatLng(targetLat, targetLng)
+
+                    // Re-enable tracking on the location component
+                    if (locationPermissionsState.allPermissionsGranted) {
+                        runCatching {
+                            map.locationComponent.cameraMode = CameraMode.TRACKING
+                        }
+                    }
+
+                    // Animate camera to the user while preserving their currently chosen zoom
+                    map.animateCamera(CameraUpdateFactory.newLatLng(targetLatLng), 750)
                 },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = Color(0xFF070B12)
+                containerColor = if (state.isAutoFollowing) MaterialTheme.colorScheme.primary else Color(0xF00F1726),
+                contentColor = if (state.isAutoFollowing) Color(0xFF070B12) else MaterialTheme.colorScheme.primary
             ) {
-                Icon(Icons.Default.MyLocation, contentDescription = "Center on Me")
+                Icon(
+                    imageVector = if (state.isAutoFollowing) Icons.Default.GpsFixed else Icons.Default.GpsNotFixed,
+                    contentDescription = "Center & Follow GPS"
+                )
             }
         }
     }
 }
 
 /**
- * Builds HTML with inlined Leaflet CSS and JS, bypassing CORS and relative file resolution.
+ * Handles Android lifecycle events for MapView, preventing leaks and crashes.
  */
-private fun generateRealStreetMapHtml(
-    css: String,
-    js: String,
-    lat: Double,
-    lng: Double,
-    hasLocationFix: Boolean,
-    hazards: String,
-    alerts: String,
-    shelters: String
-): String {
-    val htmlTemplate = """
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>ResQLink Real Street Map</title>
-  <style>
-/*__INLINE_LEAFLET_CSS__*/
+@Composable
+fun rememberMapViewWithLifecycle(): MapView {
+    val context = LocalContext.current
+    val mapView = remember { MapView(context) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
 
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body, #map { width: 100%; height: 100%; background: #121826; overflow: hidden; }
-
-    /* Custom Pulsing Markers */
-    .user-marker {
-      background: #35E0C8;
-      border: 3px solid #FFFFFF;
-      border-radius: 50%;
-      box-shadow: 0 0 16px rgba(53, 224, 200, 0.95);
-    }
-    .sos-marker {
-      background: #FF4F3E;
-      border: 3px solid #FFFFFF;
-      border-radius: 50%;
-      box-shadow: 0 0 18px rgba(255, 79, 62, 0.95);
-    }
-    .shelter-marker {
-      background: #3DDC97;
-      border: 2px solid #FFFFFF;
-      border-radius: 50%;
-      box-shadow: 0 0 12px rgba(61, 220, 151, 0.85);
+    DisposableEffect(lifecycle, mapView) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> mapView.onStart()
+                Lifecycle.Event.ON_RESUME -> mapView.onResume()
+                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                Lifecycle.Event.ON_STOP -> mapView.onStop()
+                Lifecycle.Event.ON_DESTROY -> mapView.onDestroy()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            runCatching { mapView.onDestroy() }
+        }
     }
 
-    /* Popup Styling */
-    .leaflet-popup-content-wrapper {
-      background: #121826;
-      color: #E7ECF3;
-      border: 1px solid #232B3D;
-      border-radius: 10px;
-      box-shadow: 0 4px 20px rgba(0,0,0,0.5);
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    }
-    .leaflet-popup-tip { background: #121826; }
-    .popup-title { font-weight: bold; font-size: 14px; margin-bottom: 4px; }
-    .popup-meta { font-size: 12px; color: #94A3B8; margin-bottom: 4px; }
-    .popup-msg { font-size: 13px; color: #F8FAFC; background: rgba(255,255,255,0.06); padding: 6px 8px; border-radius: 6px; }
-  </style>
-  <script>
-/*__INLINE_LEAFLET_JS__*/
-  </script>
-</head>
-<body>
-  <div id="map"></div>
-  <script>
-    var userLat = $lat;
-    var userLng = $lng;
-    var hasFix = $hasLocationFix;
+    return mapView
+}
 
-    // Initialize Map on OpenStreetMap street tiles
-    var map = L.map('map', { zoomControl: false }).setView([userLat, userLng], 15);
+/**
+ * Checks if device location services (GPS or Network) are currently enabled.
+ */
+private fun checkGpsEnabled(context: Context): Boolean {
+    val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
+    return lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+            lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+}
 
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-      attribution: '&copy; OpenStreetMap contributors'
-    }).addTo(map);
+private const val OFFLINE_MAP_VERSION = 4
 
-    // User Location Marker
-    var userIcon = L.divIcon({ className: 'user-marker', iconSize: [18, 18] });
-    var userMarker = L.marker([userLat, userLng], { icon: userIcon, zIndexOffset: 1000 }).addTo(map)
-      .bindPopup('<div class="popup-title">📍 Your Position</div><div class="popup-meta">' + (hasFix ? 'Live GPS Locked' : 'Estimated Location') + '</div><div class="popup-msg">' + userLat.toFixed(4) + ', ' + userLng.toFixed(4) + '</div>');
+/**
+ * Ensures the PMTiles file is unpacked to local internal storage for fast seek/range access,
+ * and constructs the MapLibre style JSON pointing to the local PMTiles file, fonts, and sprites.
+ */
+private fun ensureOfflineAssetsAndGetStyleJson(context: Context): String {
+    val tilesDir = File(context.filesDir, "tiles").apply { mkdirs() }
+    val pmtilesFile = File(tilesDir, "delhi_ncr.pmtiles")
 
-    if (hasFix) {
-      L.circle([userLat, userLng], {
-        color: '#35E0C8',
-        fillColor: '#35E0C8',
-        fillOpacity: 0.12,
-        radius: 250
-      }).addTo(map);
+    val prefs = context.getSharedPreferences("resqlink_offline_map", Context.MODE_PRIVATE)
+    val unpackedVersion = prefs.getInt("unpacked_version", 0)
+
+    val assetLength = runCatching {
+        context.assets.openFd("tiles/delhi_ncr.pmtiles").use { it.length }
+    }.getOrDefault(-1L)
+
+    // Unpack or overwrite PMTiles archive if missing, empty, size mismatch, or new version
+    if (!pmtilesFile.exists() ||
+        pmtilesFile.length() < 1000L ||
+        unpackedVersion < OFFLINE_MAP_VERSION ||
+        (assetLength > 0L && pmtilesFile.length() != assetLength)
+    ) {
+        context.assets.open("tiles/delhi_ncr.pmtiles").use { input ->
+            pmtilesFile.outputStream().use { output ->
+                input.copyTo(output)
+            }
+        }
+        prefs.edit().putInt("unpacked_version", OFFLINE_MAP_VERSION).apply()
     }
 
-    // Shelters
-    var shelters = $shelters;
-    shelters.forEach(function(s) {
-      var icon = L.divIcon({ className: 'shelter-marker', iconSize: [16, 16] });
-      L.marker([s.lat, s.lng], { icon: icon }).addTo(map)
-        .bindPopup('<div class="popup-title">🏥 ' + s.name + '</div><div class="popup-meta">' + s.type + '</div><div class="popup-msg">' + s.supplies + '</div>');
-    });
+    // Read bundled style.json and replace the asset PMTiles url with the direct local file path
+    val rawStyleJson = context.assets.open("map/style.json").bufferedReader().use { it.readText() }
+    val localPmtilesUrl = "pmtiles://file://" + pmtilesFile.absolutePath
 
-    // Hazards
-    var hazards = $hazards;
-    hazards.forEach(function(h) {
-      L.circle([h.lat, h.lng], {
-        color: h.color || '#FF4F3E',
-        fillColor: h.color || '#FF4F3E',
-        fillOpacity: 0.22,
-        radius: h.radius || 500
-      }).addTo(map).bindPopup('<div class="popup-title" style="color:' + (h.color || '#FF4F3E') + '">⚠️ ' + h.title + '</div><div class="popup-msg">' + h.desc + '</div>');
-    });
-
-    // SOS Alerts
-    var alerts = $alerts;
-    alerts.forEach(function(a) {
-      var icon = L.divIcon({ className: 'sos-marker', iconSize: [20, 20] });
-      L.marker([a.lat, a.lng], { icon: icon, zIndexOffset: 900 }).addTo(map)
-        .bindPopup('<div class="popup-title" style="color:#FF4F3E">🚨 EMERGENCY SOS</div><div class="popup-msg">' + (a.msg || 'Emergency assistance needed') + '<br><small>' + a.lat.toFixed(4) + ', ' + a.lng.toFixed(4) + '</small></div>');
-      L.circle([a.lat, a.lng], {
-        color: '#FF4F3E',
-        fillColor: '#FF4F3E',
-        fillOpacity: 0.15,
-        radius: 350
-      }).addTo(map);
-    });
-
-    window.centerOnUser = function() {
-      map.setView([userLat, userLng], 15, { animate: true });
-      userMarker.openPopup();
-    };
-    window.zoomIn = function() { map.zoomIn(); };
-    window.zoomOut = function() { map.zoomOut(); };
-  </script>
-</body>
-</html>
-    """.trimIndent()
-
-    return htmlTemplate
-        .replace("/*__INLINE_LEAFLET_CSS__*/", css)
-        .replace("/*__INLINE_LEAFLET_JS__*/", js)
+    return rawStyleJson.replace("pmtiles://asset://tiles/delhi_ncr.pmtiles", localPmtilesUrl)
 }

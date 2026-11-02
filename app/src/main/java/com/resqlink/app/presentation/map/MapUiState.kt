@@ -8,5 +8,8 @@ data class MapUiState(
     val activeSosAlerts: List<SosAlert> = emptyList(),
     val userLatitude: Double? = null,
     val userLongitude: Double? = null,
+    val hasGpsFix: Boolean = false,
+    val isGpsEnabled: Boolean = true,
+    val isAutoFollowing: Boolean = true,
     val isRefreshing: Boolean = false
 )
