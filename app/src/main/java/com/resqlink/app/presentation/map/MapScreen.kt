@@ -393,10 +393,7 @@ fun MapScreen(viewModel: MapViewModel = hiltViewModel()) {
             }
 
             SmallFloatingActionButton(
-                onClick = {
-                    viewModel.refresh()
-                    viewModel.locateUser()
-                },
+                onClick = { viewModel.locateUser() },
                 containerColor = Color(0xF00F1726),
                 contentColor = MaterialTheme.colorScheme.primary
             ) {

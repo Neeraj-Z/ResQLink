@@ -49,10 +49,6 @@
         tools:targetApi="34"
         xmlns:tools="http://schemas.android.com/tools">
 
-        <meta-data
-            android:name="com.google.android.geo.API_KEY"
-            android:value="${MAPS_API_KEY}" />
-
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -68,26 +64,5 @@
             android:name=".service.SosForegroundService"
             android:foregroundServiceType="connectedDevice"
             android:exported="false" />
-
-        <provider
-            android:name="androidx.startup.InitializationProvider"
-            android:authorities="${applicationId}.androidx-startup"
-            android:exported="false"
-            tools:node="merge"
-            xmlns:tools="http://schemas.android.com/tools">
-            <!--
-              WorkManager auto-initializes itself via App Startup by default.
-              ResQLinkApp implements Configuration.Provider (so WorkManager
-              gets HiltWorkerFactory, letting @HiltWorker workers receive
-              constructor-injected dependencies). Both cannot run; leaving
-              the default initializer in place causes an immediate crash on
-              launch: "WorkManager is already initialized". This entry
-              removes it so only the Configuration.Provider path runs.
-            -->
-            <meta-data
-                android:name="androidx.work.WorkManagerInitializer"
-                android:value="androidx.startup"
-                tools:node="remove" />
-        </provider>
     </application>
 </manifest>

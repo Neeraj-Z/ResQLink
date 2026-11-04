@@ -1,8 +1,6 @@
 package com.resqlink.app
 
 import android.app.Application
-import androidx.hilt.work.HiltWorkerFactory
-import androidx.work.Configuration
 import com.resqlink.app.data.local.seed.DatabaseSeeder
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
@@ -15,20 +13,12 @@ import javax.inject.Inject
 /**
  * Application entry point.
  *
- * Bootstraps Hilt's DI graph and wires [HiltWorkerFactory] so that
- * WorkManager workers (sync, mesh-relay retry, alert polling) can
- * receive constructor-injected dependencies just like any other class.
+ * Bootstraps Hilt's DI graph and initializes the MapLibre SDK.
  */
 @HiltAndroidApp
-class ResQLinkApp : Application(), Configuration.Provider {
+class ResQLinkApp : Application() {
 
-    @Inject lateinit var workerFactory: HiltWorkerFactory
     @Inject lateinit var databaseSeeder: DatabaseSeeder
-
-    override val workManagerConfiguration: Configuration
-        get() = Configuration.Builder()
-            .setWorkerFactory(workerFactory)
-            .build()
 
     override fun onCreate() {
         super.onCreate()

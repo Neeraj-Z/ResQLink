@@ -5,8 +5,6 @@ import kotlinx.coroutines.flow.Flow
 
 interface SosRepository {
     fun observeAlerts(): Flow<List<SosAlert>>
-    /** Persists locally FIRST (always succeeds offline), then attempts a network sync. */
+    /** Persists locally (always works offline). */
     suspend fun triggerSos(alert: SosAlert)
-    /** Called by [com.resqlink.app.worker.SosSyncWorker] to flush the offline queue. */
-    suspend fun syncPendingAlerts(): Result<Int>
 }

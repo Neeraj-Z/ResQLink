@@ -15,7 +15,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.resqlink.app.domain.model.HazardSeverity
 import com.resqlink.app.presentation.components.GradientHeader
-import com.resqlink.app.presentation.components.RefreshRow
 import com.resqlink.app.presentation.components.RoundedInfoCard
 import com.resqlink.app.presentation.theme.Amber
 import com.resqlink.app.presentation.theme.Ember
@@ -24,14 +23,12 @@ import com.resqlink.app.presentation.theme.Spacing
 
 /**
  * Hazard Information module: cached disaster/hazard zones, color-coded by
- * severity. Refreshes automatically once on open (see HazardViewModel's
- * init block) and via [RefreshRow] -- both pull fresh data from Firestore
- * (see README section 8) into the local Room cache.
+ * severity. Data is served entirely from the local Room cache (seeded by
+ * DatabaseSeeder) -- works fully offline with zero network connectivity.
  */
 @Composable
 fun HazardScreen(viewModel: HazardViewModel = hiltViewModel()) {
     val hazards by viewModel.hazards.collectAsState()
-    val isRefreshing by viewModel.isRefreshing.collectAsState()
 
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         item {
@@ -40,13 +37,6 @@ fun HazardScreen(viewModel: HazardViewModel = hiltViewModel()) {
                 title = "Hazard Information",
                 subtitle = "Cached for offline access",
                 icon = Icons.Filled.Warning
-            )
-        }
-        item {
-            RefreshRow(
-                isRefreshing = isRefreshing,
-                onRefresh = { viewModel.refresh(lat = 0.0, lng = 0.0) },
-                label = "Synced from Firestore"
             )
         }
         if (hazards.isEmpty()) {

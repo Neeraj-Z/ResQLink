@@ -102,8 +102,6 @@ class NearbyMeshManager @Inject constructor(
 
     private val connectedEndpoints = mutableSetOf<String>()
     private var isRunning = false
-    private var bridgePingJob: Job? = null
-    private var isBridgeConnected = false
 
     // Wi-Fi Mesh Socket & State
     private var udpSocket: DatagramSocket? = null
@@ -138,17 +136,11 @@ class NearbyMeshManager @Inject constructor(
 
         // 2. Local Wi-Fi Mesh Radio (UDP Broadcast on port 8988)
         startWifiMesh()
-
-        // 3. Local USB Bridge Link
-        startBridgePingLoop()
     }
 
     override fun stop() {
         if (!isRunning) return
         isRunning = false
-        bridgePingJob?.cancel()
-        bridgePingJob = null
-        isBridgeConnected = false
         stopWifiMesh()
         connectionsClient.stopAdvertising()
         connectionsClient.stopDiscovery()
@@ -159,12 +151,8 @@ class NearbyMeshManager @Inject constructor(
 
     override fun broadcast(alert: SosAlert) {
         val payload = MeshSosPayload.fromDomain(alert)
-        // Instant Wi-Fi Mesh blast (under 5ms latency to all phones and laptops on Wi-Fi)
         broadcastWifiMesh(payload)
-        // Bluetooth Nearby Connections broadcast
         sendToPeers(payload, excludeEndpointId = null)
-        // Local tunnel relay
-        relayToBridge(payload)
     }
 
     private fun startWifiMesh() {
@@ -287,67 +275,7 @@ class NearbyMeshManager @Inject constructor(
                 )
             )
         }
-        if (isBridgeConnected) {
-            peersList.add(
-                MeshPeerInfo(
-                    id = "bridge_node",
-                    name = "Rescue Operations Hub / Bridge",
-                    transport = "USB / Local HTTP Tunnel",
-                    status = "Connected",
-                    signalOrAddress = "127.0.0.1:$WIFI_MESH_PORT"
-                )
-            )
-        }
         _relayState.value = MeshRelayState.Ready(peersList.size, peersList)
-    }
-
-    private fun startBridgePingLoop() {
-        bridgePingJob?.cancel()
-        bridgePingJob = scope.launch(Dispatchers.IO) {
-            val deviceModel = Build.MODEL ?: "ResQLink device"
-            while (isActive) {
-                try {
-                    val url = URL("http://127.0.0.1:8988/api/ping?device=${java.net.URLEncoder.encode(deviceModel, "UTF-8")}")
-                    val conn = (url.openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 1500
-                        readTimeout = 1500
-                        requestMethod = "GET"
-                    }
-                    val code = conn.responseCode
-                    conn.disconnect()
-                    if (code == 200) {
-                        isBridgeConnected = true
-                        updateMeshRelayState()
-                    } else {
-                        isBridgeConnected = false
-                    }
-                } catch (e: Exception) {
-                    isBridgeConnected = false
-                }
-                delay(2500)
-            }
-        }
-    }
-
-    private fun relayToBridge(payload: MeshSosPayload) {
-        scope.launch(Dispatchers.IO) {
-            try {
-                val url = URL("http://127.0.0.1:8988/api/sos")
-                val jsonBytes = json.encodeToString(payload).encodeToByteArray()
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 2000
-                    readTimeout = 2000
-                    requestMethod = "POST"
-                    setRequestProperty("Content-Type", "application/json")
-                    doOutput = true
-                    outputStream.use { it.write(jsonBytes) }
-                }
-                conn.responseCode
-                conn.disconnect()
-            } catch (e: Exception) {
-                // Bridge optional; ignore if laptop station not running
-            }
-        }
     }
 
     private fun sendToPeers(payload: MeshSosPayload, excludeEndpointId: String?) {
@@ -421,10 +349,6 @@ class NearbyMeshManager @Inject constructor(
             if (alreadySeen) return@launch // stops loops: we've already stored/forwarded this alert once
 
             sosDao.upsert(payload.toEntity())
-            // Opportunistic: if *this* device happens to have connectivity, push it now
-            // rather than waiting for the next WorkManager sync cycle.
-            sosRepository.syncPendingAlerts()
-
             sendToPeers(payload.copy(hopCount = payload.hopCount + 1), excludeEndpointId = receivedFromEndpointId)
         }
     }

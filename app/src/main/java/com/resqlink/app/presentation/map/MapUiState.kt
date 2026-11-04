@@ -10,6 +10,5 @@ data class MapUiState(
     val userLongitude: Double? = null,
     val hasGpsFix: Boolean = false,
     val isGpsEnabled: Boolean = true,
-    val isAutoFollowing: Boolean = true,
-    val isRefreshing: Boolean = false
+    val isAutoFollowing: Boolean = true
 )

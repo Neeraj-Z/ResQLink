@@ -4,7 +4,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.resqlink.app.domain.model.LocationResult
 import com.resqlink.app.domain.model.SosStatus
-import com.resqlink.app.domain.repository.HazardRepository
 import com.resqlink.app.domain.repository.LocationRepository
 import com.resqlink.app.domain.repository.SosRepository
 import com.resqlink.app.domain.usecase.ObserveHazardsUseCase
@@ -32,7 +31,6 @@ import javax.inject.Inject
 class MapViewModel @Inject constructor(
     observeHazards: ObserveHazardsUseCase,
     sosRepository: SosRepository,
-    private val hazardRepository: HazardRepository,
     private val locationRepository: LocationRepository
 ) : ViewModel() {
 
@@ -64,22 +62,17 @@ class MapViewModel @Inject constructor(
                         hasGpsFix = true
                     )
                 }
-                refresh()
             }
         }
     }
 
     fun onLocationUpdated(latitude: Double, longitude: Double) {
-        val wasFix = _uiState.value.hasGpsFix
         _uiState.update {
             it.copy(
                 userLatitude = latitude,
                 userLongitude = longitude,
                 hasGpsFix = true
             )
-        }
-        if (!wasFix) {
-            refresh()
         }
     }
 
@@ -89,17 +82,5 @@ class MapViewModel @Inject constructor(
 
     fun setGpsEnabled(enabled: Boolean) {
         _uiState.update { it.copy(isGpsEnabled = enabled) }
-    }
-
-    fun refresh() {
-        val state = _uiState.value
-        viewModelScope.launch {
-            _uiState.update { it.copy(isRefreshing = true) }
-            hazardRepository.refreshHazards(
-                lat = state.userLatitude ?: 0.0,
-                lng = state.userLongitude ?: 0.0
-            )
-            _uiState.update { it.copy(isRefreshing = false) }
-        }
     }
 }

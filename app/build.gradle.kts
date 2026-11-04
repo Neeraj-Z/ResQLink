@@ -1,4 +1,3 @@
-import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -6,20 +5,8 @@ plugins {
     id("com.google.dagger.hilt.android")
     id("com.google.devtools.ksp")
     id("org.jetbrains.kotlin.plugin.serialization")
-    // Reads google-services.json (see README section 9). IMPORTANT: unlike
-    // some Gradle plugins, this one does NOT silently no-op when that file
-    // is missing -- it hard-fails the whole build with "File google-services.json
-    // is missing from module root folder". You must complete the Firebase
-    // Console setup in README section 9 and place that file at app/google-services.json
-    // before this project will build at all, now that this plugin is applied.
-    id("com.google.gms.google-services")
 }
 
-// Read local.properties for secrets that must NOT be committed to version control.
-val localProps = Properties().also { props ->
-    val localFile = rootProject.file("local.properties")
-    if (localFile.exists()) props.load(localFile.inputStream())
-}
 
 android {
     namespace = "com.resqlink.app"
@@ -36,14 +23,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
 
-        // Injected at build time; never commit real keys. See README "Secrets" section.
-        manifestPlaceholders["MAPS_API_KEY"] = System.getenv("MAPS_API_KEY") ?: "YOUR_MAPS_API_KEY_HERE"
 
-        // Master Dashboard URL — configured once in local.properties (see MASTER_DASHBOARD_URL).
-        // Change that single line to point the app at a LAN server, cloud host, or ngrok tunnel.
-        // Falls back to the Android emulator loopback if the property is missing.
-        val dashboardUrl = localProps.getProperty("MASTER_DASHBOARD_URL", "http://10.0.2.2:9000")
-        buildConfigField("String", "MASTER_DASHBOARD_URL", "\"$dashboardUrl\"")
     }
 
     buildTypes {
@@ -124,33 +104,20 @@ dependencies {
     ksp("androidx.room:room-compiler:2.6.1")
 
     // Networking: kotlinx-serialization-json is kept for the mesh relay's
-    // wire format (MeshSosPayload, see NearbyMeshManager) even though
-    // Retrofit/OkHttp are no longer used -- the backend is Firestore now
-    // (see data/remote/firestore and README section 9), not a REST API.
+    // wire format (MeshSosPayload, see NearbyMeshManager) even though\r\n    // Retrofit/OkHttp are no longer used.
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
 
     // Coil (image loading)
     implementation("io.coil-kt:coil-compose:2.6.0")
 
-    // Firebase (backend: Firestore for SOS/hazards/first-aid -- see README section 9)
-    // KTX modules were merged into the main modules and discontinued in July
-    // 2025 (BoM 34+); use the plain firebase-firestore artifact, not -ktx.
-    implementation(platform("com.google.firebase:firebase-bom:34.11.0"))
-    implementation("com.google.firebase:firebase-firestore")
 
     // Maps
-    implementation("com.google.maps.android:maps-compose:4.4.1")
-    implementation("com.google.android.gms:play-services-maps:19.0.0")
     implementation("com.google.android.gms:play-services-location:21.3.0")
     implementation("org.maplibre.gl:android-sdk:11.11.0")
 
     // Nearby Connections (offline SOS mesh relay -- future-ready module)
     implementation("com.google.android.gms:play-services-nearby:19.3.0")
 
-    // WorkManager (background sync / alert polling / mesh relay retry)
-    implementation("androidx.work:work-runtime-ktx:2.9.0")
-    implementation("androidx.hilt:hilt-work:1.2.0")
-    ksp("androidx.hilt:hilt-compiler:1.2.0")
 
     // DataStore (settings, theme, language prefs)
     implementation("androidx.datastore:datastore-preferences:1.1.1")

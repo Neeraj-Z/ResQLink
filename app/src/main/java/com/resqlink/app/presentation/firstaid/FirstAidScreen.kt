@@ -16,22 +16,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.resqlink.app.presentation.components.GradientHeader
-import com.resqlink.app.presentation.components.RefreshRow
 import com.resqlink.app.presentation.components.RoundedInfoCard
 import com.resqlink.app.presentation.theme.Moss
 import com.resqlink.app.presentation.theme.Spacing
 
 /**
  * First Aid module: content bundled/cached fully offline (CPR, bleeding
- * control, burns, fractures, choking, etc.) via Room, refreshed
- * opportunistically from Firestore (see [FirstAidViewModel], README section 8)
- * -- no network round trip ever sits on the critical path of reading a guide.
+ * control, burns, fractures, choking, etc.) via Room -- no network round
+ * trip ever sits on the critical path of reading a guide.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FirstAidScreen(viewModel: FirstAidViewModel = hiltViewModel()) {
     val guides by viewModel.guides.collectAsState()
-    val isRefreshing by viewModel.isRefreshing.collectAsState()
     var query by remember { mutableStateOf("") }
 
     LazyColumn(modifier = Modifier.fillMaxSize()) {
@@ -41,13 +38,6 @@ fun FirstAidScreen(viewModel: FirstAidViewModel = hiltViewModel()) {
                 title = "First Aid Guide",
                 subtitle = "Available fully offline",
                 icon = Icons.Filled.LocalHospital
-            )
-        }
-        item {
-            RefreshRow(
-                isRefreshing = isRefreshing,
-                onRefresh = viewModel::refresh,
-                label = "Synced from Firestore"
             )
         }
         item {

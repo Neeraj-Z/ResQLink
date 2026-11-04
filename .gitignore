@@ -25,8 +25,5 @@ dist/
 .env
 .env.*
 *.local
-
-# Firebase / Google Services config — contains API keys, never commit
-app/google-services.json
 google-services.json
-
+app/google-services.json

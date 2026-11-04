@@ -5,5 +5,4 @@ import kotlinx.coroutines.flow.Flow
 
 interface HazardRepository {
     fun observeHazards(): Flow<List<HazardZone>>
-    suspend fun refreshHazards(lat: Double, lng: Double): Result<Unit>
 }
